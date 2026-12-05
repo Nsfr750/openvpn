@@ -194,7 +194,12 @@ describe('Upload configurazioni', () => {
             .post('/api/vpn/upload')
             .attach('config', Buffer.from('client\n'), '東京.OVPN');
         expect(res.status).toBe(200);
-        expect(res.body.name).toMatch(/^config-\d+\.ovpn$/);
+        expect(res.body.name).toMatch(/^config-[0-9a-f]{8}\.ovpn$/);
+
+        const again = await agent
+            .post('/api/vpn/upload')
+            .attach('config', Buffer.from('client\n'), '東京.OVPN');
+        expect(again.status).toBe(409);
     });
 
     test('rifiuta upload duplicati', async () => {

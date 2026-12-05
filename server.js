@@ -98,7 +98,8 @@ function sanitizeUploadName(originalName) {
         .replace(/[^a-zA-Z0-9._-]+/g, '_')
         .replace(/\.{2,}/g, '.')
         .replace(/^[._]+|[._]+$/g, '');
-    return (stem || `config-${Date.now()}`) + ext;
+    const fallback = `config-${crypto.createHash('sha256').update(path.basename(base, path.extname(base))).digest('hex').slice(0, 8)}`;
+    return (stem || fallback) + ext;
 }
 
 // Ultime righe del log di un'istanza OpenVPN (in modalità --daemon gli errori finiscono solo lì)
