@@ -10,6 +10,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const logger = require('./logger');
+const APP_VERSION = require('./version');
 require('dotenv').config();
 
 const app = express();
@@ -193,30 +194,58 @@ async function stopForeground(proc, mgmtPort) {
     clearTimeout(timer);
 }
 
-// Interroga l'interfaccia di management di OpenVPN
+// --explicit-exit-notify è valido solo con UDP (default di OpenVPN se manca "proto")
+function isUdpProfile(configPath) {
+    const content = fs.readFileSync(configPath, 'utf8');
+    return !/^\s*(proto\s+tcp|remote\s+\S+(\s+\d+)?\s+tcp)/im.test(content);
+}
+
+// Chiude tutte le connessioni (SIGTERM via management: OpenVPN rimuove le rotte e,
+// con --explicit-exit-notify, avvisa il server della disconnessione)
+async function stopAllConnections() {
+    const conns = [...activeConnections.entries()];
+    activeConnections.clear();
+    await Promise.all(conns.map(async ([name, conn]) => {
+        try {
+            if (conn.proc) await stopForeground(conn.proc, conn.mgmtPort);
+            else await queryManagement('signal SIGTERM', conn.mgmtPort);
+        } catch (error) {
+            logger.warn(`Arresto di ${name} non riuscito: ${error.message}`);
+        }
+        removeTempAuth(conn);
+    }));
+}
+
+// Interroga l'interfaccia di management di OpenVPN. "exit" va inviato solo dopo la risposta
+// (SUCCESS:/ERROR:/END): se arriva insieme al comando, OpenVPN 2.7 su Windows chiude senza rispondere
 function queryManagement(command, port = Number(VPN_MANAGEMENT_PORT)) {
     return new Promise((resolve, reject) => {
         const socket = new net.Socket();
         let data = '';
+        let done = false;
+        const finish = (callback, value) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            callback(value);
+        };
         const timer = setTimeout(() => {
             socket.destroy();
-            reject(new Error('Timeout interfaccia di management'));
+            finish(reject, new Error('Timeout interfaccia di management'));
         }, 5000);
 
         socket.connect(port, '127.0.0.1', () => {
-            socket.write(`${command}\nexit\n`);
+            socket.write(`${command}\n`);
         });
         socket.on('data', (chunk) => {
             data += chunk.toString();
+            if (/^(SUCCESS|ERROR):|^END\r?$/m.test(data)) {
+                socket.end('exit\n');
+                finish(resolve, data);
+            }
         });
-        socket.on('end', () => {
-            clearTimeout(timer);
-            resolve(data);
-        });
-        socket.on('error', (error) => {
-            clearTimeout(timer);
-            reject(error);
-        });
+        socket.on('end', () => finish(resolve, data));
+        socket.on('error', (error) => finish(reject, error));
     });
 }
 
@@ -235,10 +264,13 @@ app.use(session({
     }
 }));
 
-// Rate limiting sulle API
+// Rate limiting sulle API. Le letture di stato/statistiche sono escluse: l'interfaccia
+// le interroga ogni 2 s con connessioni attive (grafico banda) e supererebbe il limite.
+const POLLING_PATHS = new Set(['/vpn/status', '/vpn/stats']);
 const apiLimiter = rateLimit({
     windowMs: RATE_LIMIT_WINDOW_MS,
     max: RATE_LIMIT_MAX,
+    skip: (req) => req.method === 'GET' && POLLING_PATHS.has(req.path),
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Troppe richieste, riprova più tardi' }
@@ -253,7 +285,8 @@ const loginLimiter = rateLimit({
 app.use('/api', apiLimiter);
 
 // Middleware di autenticazione: protegge API e interfaccia web
-const PUBLIC_PATHS = new Set(['/login', '/i18n.js', '/api/auth/login', '/api/auth/status']);
+const PUBLIC_PATHS = new Set(['/login', '/i18n.js', '/app-version.js',
+    '/api/auth/login', '/api/auth/status', '/api/version']);
 app.use((req, res, next) => {
     if (!AUTH_ENABLED) return next();
     if (PUBLIC_PATHS.has(req.path)) return next();
@@ -306,6 +339,10 @@ app.get('/api/auth/status', (req, res) => {
         authEnabled: AUTH_ENABLED,
         authenticated: !AUTH_ENABLED || !!(req.session && req.session.authenticated)
     });
+});
+
+app.get('/api/version', (req, res) => {
+    res.json({ name: APP_VERSION.name, version: APP_VERSION.version });
 });
 
 // API Routes
@@ -402,6 +439,9 @@ app.post('/api/vpn/connect', async (req, res) => {
             '--log', vpnLog,
             '--management', '127.0.0.1', String(mgmtPort)
         ];
+        // Avvisa il server alla disconnessione: senza, il server tiene aperta la vecchia
+        // sessione fino al timeout e la riconnessione successiva può cadere
+        if (isUdpProfile(configPath)) args.push('--explicit-exit-notify', '2');
 
         fs.rmSync(vpnLog, { force: true });
         if (username && password) {
@@ -558,7 +598,7 @@ app.get('/api/vpn/stats', async (req, res) => {
         };
 
         try {
-            const output = await queryManagement('loadstats', conn.mgmtPort);
+            const output = await queryManagement('load-stats', conn.mgmtPort);
             const match = output.match(/nclients=(\d+),bytesin=(\d+),bytesout=(\d+)/);
             if (match) {
                 entry.managementAvailable = true;
@@ -638,7 +678,7 @@ app.use((err, req, res, next) => {
 function startServer() {
     const scheme = HTTPS_ENABLED ? 'https' : 'http';
     const onListening = () => {
-        logger.info(`Server OpenVPN Manager in esecuzione sulla porta ${PORT} (${scheme.toUpperCase()})`);
+        logger.info(`Server ${APP_VERSION.name} v${APP_VERSION.version} in esecuzione sulla porta ${PORT} (${scheme.toUpperCase()})`);
         logger.info(`Interfaccia web disponibile su ${scheme}://localhost:${PORT}`);
         if (AUTH_ENABLED) {
             if (generatedPassword) {
@@ -670,8 +710,23 @@ function startServer() {
     }
 }
 
+// Arresto del server (Ctrl+C, chiusura della finestra, kill): chiude prima le connessioni VPN
+function setupGracefulShutdown() {
+    let stopping = false;
+    const shutdown = async (signal) => {
+        if (stopping) return;
+        stopping = true;
+        logger.info(`${signal} ricevuto: chiusura delle connessioni VPN in corso`);
+        await stopAllConnections();
+        process.exit(0);
+    };
+    ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'].forEach(signal => process.on(signal, () => shutdown(signal)));
+}
+
 if (require.main === module) {
+    setupGracefulShutdown();
     startServer();
 }
 
 module.exports = app;
+module.exports.stopAllConnections = stopAllConnections;

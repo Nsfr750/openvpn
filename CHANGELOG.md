@@ -7,8 +7,22 @@ e questo progetto aderisce al [Semantic Versioning 2.0.0](https://semver.org/lan
 
 ## [Unreleased]
 
+### Corretto
+
+- Upload configurazioni: i nomi file con spazi, parentesi, accenti o estensione maiuscola (es. `My VPN (1).OVPN`) vengono normalizzati invece di essere rifiutati
+
+## [1.1.1] - 2026-11-26
+
+### Corretto
+
+- Grafico banda con "Nessuna connessione attiva" su Windows nonostante la VPN connessa: il comando di management veniva inviato insieme a `exit` e OpenVPN 2.7 chiudeva il socket senza rispondere. Ora `exit` viene inviato solo dopo la risposta (`SUCCESS:`/`ERROR:`/`END`)
+
+## [1.1.0] - 2026-11-26
+
 ### Aggiunto
 
+- File di versione unico `version.js`, letto da server, OpenAPI, endpoint pubblico `GET /api/version` e footer di `index.html`/`login.html` (`public/app-version.js`). Script `npm run set-version -- <x.y.z>` per aggiornare anche `package.json`, `package-lock.json`, `Dockerfile` e `docker-compose.yml`
+- Docker: label OCI `org.opencontainers.image.version`, tag immagine `openvpn-manager:<versione>` e `HEALTHCHECK` su `/api/version`
 - Autenticazione per l'interfaccia web tramite sessione (login utente) con `express-session`
 - Pagina di login (`/login`) e endpoint `/api/auth/login`, `/api/auth/logout`, `/api/auth/status`
 - Rate limiting sulle API con `express-rate-limit` (limite più restrittivo per il login)
@@ -16,6 +30,8 @@ e questo progetto aderisce al [Semantic Versioning 2.0.0](https://semver.org/lan
 - Nuove variabili d'ambiente: `AUTH_ENABLED`, `AUTH_USERNAME`, `AUTH_PASSWORD`, `SESSION_SECRET`, `COOKIE_SECURE`, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `LOGIN_RATE_LIMIT_MAX`
 - Upload di file `.ovpn`/`.conf` tramite interfaccia web (endpoint `/api/vpn/upload`, multer)
 - Statistiche di connessione tramite interfaccia di management OpenVPN (endpoint `/api/vpn/stats`: banda, durata, client)
+- Grafico in tempo reale dell'utilizzo di banda (download/upload, ultimi 2 minuti) visibile con connessioni attive; le statistiche si aggiornano ogni 2 s
+- Tasto **Mostra/Nascondi Grafico** (scelta ricordata nel browser); con il grafico attivo la card resta visibile anche senza connessioni. Il primo punto mostra la media dall'avvio e la finestra parte da 30 s, allargandosi fino a 2 minuti
 - Notifiche toast nell'interfaccia quando lo stato della connessione cambia
 - Supporto HTTPS per il server web (`HTTPS_ENABLED`, `SSL_CERT_PATH`, `SSL_KEY_PATH`)
 - Logging su file con rotazione tramite winston (`logs/app.log`, `LOG_DIR`)
@@ -27,7 +43,10 @@ e questo progetto aderisce al [Semantic Versioning 2.0.0](https://semver.org/lan
 
 ### Corretto
 
-- Upload configurazioni: i nomi file con spazi, parentesi, accenti o estensione maiuscola (es. `My VPN (1).OVPN`) vengono normalizzati invece di essere rifiutati
+- Riconnessione che cadeva dopo circa un minuto (`Inactivity timeout`) dopo il riavvio del server: con profili UDP OpenVPN viene avviato con `--explicit-exit-notify 2` e avvisa il server alla disconnessione; all'arresto del server (Ctrl+C, chiusura finestra, `SIGTERM`) tutte le connessioni vengono chiuse in modo pulito
+- Il grafico banda compare subito dopo la connessione invece che al successivo aggiornamento (fino a 30 s)
+- Grafico banda mai visibile: il polling ogni 2 s di `/api/vpn/stats` superava il rate limit (100 richieste/15 min) e riceveva `429`. `GET /api/vpn/status` e `GET /api/vpn/stats` sono ora esclusi dal rate limit (restano protetti dal login)
+- Le statistiche di traffico erano sempre vuote: il comando di management inviato era `loadstats` invece di `load-stats`
 - Avvio connessione VPN: l'errore restituito ora include il motivo reale (output/log di OpenVPN) invece di `undefined`; il log di ogni istanza è scritto in `logs/openvpn-<config>.log`
 - I percorsi relativi nei file `.ovpn` (`ca`, `cert`, `key`, ...) sono risolti rispetto alla cartella delle configurazioni (`--cd`)
 - Supporto Windows: OpenVPN avviato come processo figlio senza `--daemon`, arresto via management o `taskkill`, stato con `tasklist`; eseguibile configurabile con `OPENVPN_BIN` (`OPENVPN_DAEMON` per forzare la modalità)
@@ -59,4 +78,7 @@ e questo progetto aderisce al [Semantic Versioning 2.0.0](https://semver.org/lan
 
 - Directory `vpn_configs/` e file `.env` esclusi dal controllo di versione tramite `.gitignore`
 
+[Unreleased]: https://github.com/Nsfr750/openvpn/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/Nsfr750/openvpn/releases/tag/v1.1.1
+[1.1.0]: https://github.com/Nsfr750/openvpn/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Nsfr750/openvpn-manager/releases/tag/v1.0.0
