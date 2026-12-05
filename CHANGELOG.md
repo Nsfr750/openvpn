@@ -7,6 +7,10 @@ e questo progetto aderisce al [Semantic Versioning 2.0.0](https://semver.org/lan
 
 ## [Unreleased]
 
+### Corretto
+
+- Upload configurazioni: i nomi file con spazi, parentesi, accenti o estensione maiuscola (es. `My VPN (1).OVPN`) vengono normalizzati invece di essere rifiutati
+
 ## [1.1.1] - 2026-11-26
 
 ### Corretto
